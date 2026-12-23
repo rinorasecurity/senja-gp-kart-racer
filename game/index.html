@@ -48,6 +48,16 @@
 const cv = document.getElementById("game");
 const ctx = cv.getContext("2d");
 const W = 1280, H = 720;
+let viewScale = 1;
+function fitCanvas() {
+  const rect = cv.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const bw = Math.max(1, Math.round(rect.width * dpr));
+  const bh = Math.max(1, Math.round(rect.height * dpr));
+  if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
+  viewScale = bw / W;
+}
+addEventListener("resize", fitCanvas);
 const TAU = Math.PI * 2;
 
 /* ---------------- deterministic RNG (stable decoration / staging) -- */
@@ -78,14 +88,24 @@ const fmtTime = (s) => {
 
 /* ---------------- audio: tiny WebAudio synth, generated locally ---- */
 const AudioSys = {
-  ctx: null, master: null, engineOsc: null, engineGain: null, muted: false,
+  ctx: null, master: null, analyser: null, engineOsc: null, engineGain: null, muted: false,
   init() {
     if (this.ctx) { if (this.ctx.state === "suspended") this.ctx.resume(); return; }
     try {
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.master = this.ctx.createGain();
-      this.master.gain.value = 0.5;
-      this.master.connect(this.ctx.destination);
+      this.master.gain.value = this.muted ? 0 : 0.42;
+      // A limiter + analyser keep stacked effects from clipping and make
+      // the output level measurable during playtests.
+      const limiter = this.ctx.createDynamicsCompressor();
+      limiter.threshold.value = -12; limiter.knee.value = 18;
+      limiter.ratio.value = 12; limiter.attack.value = 0.003;
+      limiter.release.value = 0.18;
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 2048;
+      this.master.connect(limiter);
+      limiter.connect(this.analyser);
+      this.analyser.connect(this.ctx.destination);
       // simple engine hum: sawtooth through a lowpass, pitch follows speed
       this.engineOsc = this.ctx.createOscillator();
       this.engineOsc.type = "sawtooth";
@@ -104,7 +124,8 @@ const AudioSys = {
     const o = this.ctx.createOscillator(), g = this.ctx.createGain();
     o.type = type || "sine"; o.frequency.setValueAtTime(freq, t);
     if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
-    g.gain.setValueAtTime(vol || 0.18, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol || 0.18, t + 0.012);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(g); g.connect(this.master);
     o.start(t); o.stop(t + dur + 0.02);
@@ -118,29 +139,32 @@ const AudioSys = {
     for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
     const src = this.ctx.createBufferSource(); src.buffer = buf;
     const f = this.ctx.createBiquadFilter(); f.type = "bandpass"; f.frequency.value = freq || 900;
-    const g = this.ctx.createGain(); g.gain.value = vol || 0.15;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol || 0.15, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     src.connect(f); f.connect(g); g.connect(this.master);
     src.start(t);
   },
-  beep(final) { this.tone(final ? 880 : 440, final ? 0.45 : 0.18, "square", 0.12); },
-  pickup() { this.tone(660, 0.12, "sine", 0.2, 990); setTimeout(() => this.tone(1320, 0.14, "sine", 0.16), 70); },
-  boost() { this.noise(0.5, 0.22, 1400); this.tone(220, 0.5, "sawtooth", 0.07, 660); },
-  rocket() { this.noise(0.7, 0.2, 600); },
-  boom() { this.noise(0.45, 0.3, 220); this.tone(120, 0.4, "sine", 0.25, 40); },
-  spin() { this.tone(700, 0.5, "triangle", 0.16, 180); },
+  beep(final) { this.tone(final ? 880 : 440, final ? 0.45 : 0.18, "square", 0.09); },
+  pickup() { this.tone(660, 0.12, "sine", 0.16, 990); setTimeout(() => this.tone(1320, 0.14, "sine", 0.13), 70); },
+  boost() { this.noise(0.5, 0.16, 1400); this.tone(220, 0.5, "sawtooth", 0.05, 660); },
+  rocket() { this.noise(0.7, 0.15, 600); },
+  boom() { this.noise(0.45, 0.22, 220); this.tone(120, 0.4, "sine", 0.19, 40); },
+  spin() { this.tone(700, 0.5, "triangle", 0.13, 180); },
   fanfare() {
     [523, 659, 784, 1046].forEach((f, i) =>
-      setTimeout(() => this.tone(f, 0.35, "triangle", 0.2), i * 140));
+      setTimeout(() => this.tone(f, 0.35, "triangle", 0.16), i * 140));
   },
   engine(speed01, racing) {
     if (!this.ctx) return;
-    const target = (racing && !this.muted) ? 0.028 + speed01 * 0.05 : 0;
+    const target = (racing && !this.muted) ? 0.02 + speed01 * 0.038 : 0;
     this.engineGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.08);
     this.engineOsc.frequency.setTargetAtTime(70 + speed01 * 190, this.ctx.currentTime, 0.06);
   },
   toggleMute() {
     this.muted = !this.muted;
-    if (this.master) this.master.gain.value = this.muted ? 0 : 0.5;
+    if (this.master) this.master.gain.value = this.muted ? 0 : 0.42;
     return this.muted;
   }
 };
@@ -190,6 +214,10 @@ function buildTrack() {
   TRACK_LEN = s;
 }
 buildTrack();
+const TRACK_BOUNDS = track.reduce((b, t) => ({
+  minX: Math.min(b.minX, t.x), maxX: Math.max(b.maxX, t.x),
+  minY: Math.min(b.minY, t.y), maxY: Math.max(b.maxY, t.y)
+}), { minX: 1e9, maxX: -1e9, minY: 1e9, maxY: -1e9 });
 
 /* Point on the centreline at arc-length s (wraps), with lateral offset. */
 function trackPoint(s, lateral) {
@@ -289,9 +317,9 @@ function makeRacer(def, gridIdx, isPlayer) {
     lateral: lat, latTarget: lat,
     skill: isPlayer ? 1 : rand(0.95, 1.02),
     item: null, itemT: rand(4, 10),
-    boostT: 0, shieldT: 0, spinT: 0, driftCharge: 0, drifting: false,
+    boostT: 0, shieldT: 0, spinT: 0, invulnT: 0, driftCharge: 0, drifting: false,
     offTrack: false, finished: false, finishTime: 0, place: gridIdx + 1,
-    wheelSpin: 0, steerVis: 0
+    wheelSpin: 0, steerVis: 0, wrongWayT: 0, wrongWay: false, stuckT: 0, collisionT: 0
   };
 }
 
@@ -328,10 +356,20 @@ function showMessage(text, dur) { G.message = text; G.messageT = dur || 2.2; }
 
 /* ---------------- input -------------------------------------------- */
 const keys = {};
+const mouse = { x: W / 2, y: H / 2, left: false, middle: false, active: false };
 let itemQueued = false;
+function clearInputs() {
+  for (const k in keys) keys[k] = false;
+  mouse.left = false; mouse.middle = false;
+}
+function pauseForBlur() {
+  clearInputs();
+  if (G.state === "racing") G.state = "paused";
+  AudioSys.engine(0, false);
+}
 addEventListener("keydown", (e) => {
   const k = e.key.toLowerCase();
-  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k)) e.preventDefault();
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " ", "backspace"].includes(k)) e.preventDefault();
   if (e.repeat) return;
   keys[k] = true;
   AudioSys.init();
@@ -341,28 +379,95 @@ addEventListener("keydown", (e) => {
   else if (G.state === "racing" && (k === "p" || k === "escape")) { G.state = "paused"; }
   else if (G.state === "paused" && (k === "p" || k === "escape" || k === "enter")) { G.state = "racing"; }
   else if ((G.state === "racing" || G.state === "countdown") && k === "r") startCountdown();
+  else if (G.state === "racing" && (k === "t" || k === "backspace")) resetPlayerToTrack();
   if (k === "e" || k === "control") itemQueued = true;
 });
 addEventListener("keyup", (e) => { keys[e.key.toLowerCase()] = false; });
-cv.addEventListener("pointerdown", () => {
+addEventListener("blur", pauseForBlur);
+document.addEventListener("visibilitychange", () => { if (document.hidden) pauseForBlur(); });
+function pointerPos(e) {
+  const rect = cv.getBoundingClientRect();
+  mouse.x = clamp((e.clientX - rect.left) / rect.width * W, 0, W);
+  mouse.y = clamp((e.clientY - rect.top) / rect.height * H, 0, H);
+  mouse.active = true;
+}
+cv.addEventListener("pointermove", pointerPos);
+cv.addEventListener("pointerdown", (e) => {
+  pointerPos(e);
   AudioSys.init();
-  if (G.state === "menu") startCountdown();
-  else if (G.state === "finished") startCountdown();
-  else if (G.state === "paused") G.state = "racing";
+  cv.setPointerCapture && e.pointerId !== undefined && cv.setPointerCapture(e.pointerId);
+  if (e.button === 0) {
+    if (G.state === "menu" || G.state === "finished") startCountdown();
+    else if (G.state === "paused") G.state = "racing";
+    else mouse.left = true;
+  } else if (e.button === 1) {
+    e.preventDefault();
+    mouse.middle = true;
+  } else if (e.button === 2) {
+    e.preventDefault();
+    if (G.state === "racing") itemQueued = true;
+  }
 });
-const input = () => ({
-  up: !!(keys["w"] || keys["arrowup"]),
-  down: !!(keys["s"] || keys["arrowdown"]),
-  left: !!(keys["a"] || keys["arrowleft"]),
-  right: !!(keys["d"] || keys["arrowright"]),
-  drift: !!(keys["shift"] || keys[" "])
+function pointerRelease(e) {
+  if (e.button === 0) mouse.left = false;
+  if (e.button === 1) mouse.middle = false;
+}
+cv.addEventListener("pointerup", pointerRelease);
+// Chromium may suppress pointerdown for the middle button while the left
+// button is held, but mousedown still fires; use it as the drift fallback.
+cv.addEventListener("mousedown", (e) => {
+  if (e.button === 1) { e.preventDefault(); pointerPos(e); mouse.middle = true; }
 });
+cv.addEventListener("mouseup", (e) => { if (e.button === 1) mouse.middle = false; });
+cv.addEventListener("pointercancel", clearInputs);
+cv.addEventListener("contextmenu", (e) => e.preventDefault());
+const input = () => {
+  const keySteer = (keys["a"] || keys["arrowleft"] ? -1 : 0) +
+                   (keys["d"] || keys["arrowright"] ? 1 : 0);
+  // Mouse steering is analog and directional: point where the kart should
+  // go. The kart turns toward the pointer relative to screen centre, with
+  // a dead-zone around the kart so small movements do not twitch it.
+  let mouseSteer = 0;
+  if (mouse.left && G.racers.length) {
+    const dx = mouse.x - W / 2, dy = mouse.y - H / 2;
+    if (Math.hypot(dx, dy) > 70) {
+      let diff = Math.atan2(dy, dx) - player().angle;
+      while (diff > Math.PI) diff -= TAU;
+      while (diff < -Math.PI) diff += TAU;
+      mouseSteer = clamp(diff / 0.9, -1, 1);
+    }
+  }
+  const steer = clamp(keySteer + mouseSteer, -1, 1);
+  return {
+    up: !!(keys["w"] || keys["arrowup"] || mouse.left),
+    down: !!(keys["s"] || keys["arrowdown"]),
+    left: steer < -0.08,
+    right: steer > 0.08,
+    steer,
+    drift: !!(keys["shift"] || keys[" "] || mouse.middle)
+  };
+};
 
 function startCountdown() {
   AudioSys.init();
+  clearInputs();
   resetRace(false);
   G.state = "countdown";
   G.countdown = 3.6; G.countStep = -1;
+}
+/* Recovery for a kart wedged off-track or facing the wrong way. Progress
+   is preserved; the kart is placed on the centreline at its current
+   race distance with a gentle rolling start. */
+function resetPlayerToTrack() {
+  const r = player();
+  const p = trackPoint(r.totalS, 0);
+  r.x = p.x; r.y = p.y; r.angle = p.angle;
+  r.vx = p.tx * 150; r.vy = p.ty * 150;
+  r.spinT = 0; r.driftCharge = 0; r.wrongWayT = 0; r.wrongWay = false; r.stuckT = 0;
+  r.sampleIdx = nearestSample(r.x, r.y, r.sampleIdx).idx;
+  G.cam.x = r.x; G.cam.y = r.y;
+  showMessage("BACK ON TRACK!", 1.4);
+  AudioSys.tone(587, 0.16, "triangle", 0.13, 880);
 }
 
 /* ---------------- particles & skid marks --------------------------- */
@@ -395,7 +500,7 @@ function giveItem(r) {
   if (r.place >= 6) r.item = roll < 0.4 ? "boost" : roll < 0.75 ? "rocket" : "shield";
   else if (r.place <= 2) r.item = roll < 0.45 ? "slick" : roll < 0.8 ? "shield" : "boost";
   else r.item = ITEM_TYPES[(rng() * ITEM_TYPES.length) | 0];
-  if (r.isPlayer) { AudioSys.pickup(); showMessage("ITEM: " + ITEM_LABEL[r.item] + "  —  press E", 1.8); }
+  if (r.isPlayer) { AudioSys.pickup(); showMessage("ITEM: " + ITEM_LABEL[r.item] + "  —  E / right-click", 1.8); }
 }
 function useItem(r) {
   if (!r.item || r.spinT > 0) return;
@@ -419,6 +524,7 @@ function useItem(r) {
   }
 }
 function spinOut(r, why) {
+  if (r.invulnT > 0) return;
   if (r.shieldT > 0) {
     r.shieldT = 0;
     spawnParticles(r.x, r.y, 16, "#8be9fd", 160, 0.5, 5);
@@ -426,6 +532,7 @@ function spinOut(r, why) {
     return;
   }
   r.spinT = 1.5;
+  r.invulnT = 3.6; // brief grace period prevents unavoidable spin chains
   r.boostT = 0;
   spawnParticles(r.x, r.y, 22, "#ffd166", 220, 0.7, 6);
   if (r.isPlayer) { AudioSys.spin(); G.cam.shake = Math.max(G.cam.shake, 7); showMessage(why || "SPUN OUT!", 1.6); }
@@ -452,12 +559,14 @@ function updatePlayer(dt, inp) {
       const brake = fwd > 30 ? 620 : 240;               // brake, then reverse
       r.vx -= fx * brake * dt; r.vy -= fy * brake * dt;
     }
-    // steering authority grows with speed, drift sharpens the turn
-    const steer = (inp.left ? -1 : 0) + (inp.right ? 1 : 0);
+    // steering authority grows with speed, drift sharpens the turn;
+    // inp.steer is analog for mouse control and -1/0/1 for keys/autopilot
+    const steer = inp.steer !== undefined ? clamp(inp.steer, -1, 1)
+      : (inp.left ? -1 : 0) + (inp.right ? 1 : 0);
     r.steerVis = lerp(r.steerVis, steer, 1 - Math.exp(-10 * dt));
     const speed01 = clamp(Math.abs(fwd) / MAX_SPEED, 0, 1);
-    r.drifting = inp.drift && steer !== 0 && fwd > 190;
-    if (steer !== 0 && Math.abs(fwd) > 12) {
+    r.drifting = inp.drift && Math.abs(steer) > 0.14 && fwd > 190;
+    if (Math.abs(steer) > 0.02 && Math.abs(fwd) > 12) {
       const rate = (r.drifting ? 2.55 : 1.85) * (0.35 + 0.65 * speed01);
       r.angle += steer * rate * dt * Math.sign(fwd);
     }
@@ -466,12 +575,12 @@ function updatePlayer(dt, inp) {
     r.vx -= latX * Math.min(1, grip * dt);
     r.vy -= latY * Math.min(1, grip * dt);
     if (r.drifting) {
-      r.driftCharge = Math.min(1, r.driftCharge + dt / 1.15);
+      r.driftCharge = Math.min(1, r.driftCharge + dt / 1.45);
       const bx = r.x - fx * 24, by = r.y - fy * 24;
       spawnParticles(bx, by, 2, r.driftCharge > 0.66 ? "#ffb84d" : "#dfe9ff", 90, 0.45, 5);
       if (G.skids.length < 700) G.skids.push({ x: bx, y: by, a: r.angle, life: 6 });
-    } else if (r.driftCharge > 0.3) {
-      r.boostT = Math.max(r.boostT, 0.45 + r.driftCharge * 0.95); // drift boost!
+    } else if (r.driftCharge > 0.38) {
+      r.boostT = Math.max(r.boostT, 0.35 + r.driftCharge * 0.65); // drift boost!
       AudioSys.boost();
       showMessage(r.driftCharge > 0.85 ? "MAX DRIFT BOOST!" : "DRIFT BOOST!", 1.1);
       r.driftCharge = 0;
@@ -495,12 +604,13 @@ function updatePlayer(dt, inp) {
   r.wheelSpin += r.speed * dt * 0.05;
   if (r.boostT > 0) r.boostT -= dt;
   if (r.shieldT > 0) r.shieldT -= dt;
-  trackProgress(r);
+  if (r.invulnT > 0) r.invulnT -= dt;
+  trackProgress(r, dt);
   if (itemQueued) { itemQueued = false; useItem(r); }
 }
 
 /* Advance a racer's unwrapped progress from its world position. */
-function trackProgress(r) {
+function trackProgress(r, dt) {
   const near = nearestSample(r.x, r.y, r.sampleIdx);
   r.sampleIdx = near.idx;
   let delta = near.s - r.s;
@@ -511,6 +621,16 @@ function trackProgress(r) {
   r.totalS += delta;
   r.s = near.s;
   r.offTrack = near.dist > ROAD_HALF + 6;
+  if (r.isPlayer && G.state === "racing") {
+    const c = track[near.idx];
+    const headingDot = Math.cos(r.angle) * c.tx + Math.sin(r.angle) * c.ty;
+    const movingBackwards = delta < -0.35 && r.speed > 85;
+    if ((headingDot < -0.35 && r.speed > 85) || movingBackwards) r.wrongWayT += dt || 0;
+    else r.wrongWayT = Math.max(0, r.wrongWayT - (dt || 0) * 2);
+    r.wrongWay = r.wrongWayT > 0.65;
+    if (r.speed < 28 && G.raceTime > 2) r.stuckT += dt || 0;
+    else r.stuckT = 0;
+  } else { r.wrongWay = false; r.wrongWayT = 0; r.stuckT = 0; }
   // island edge: soft barrier well beyond the road
   if (near.dist > ROAD_HALF + 150) {
     const c = track[near.idx];
@@ -540,15 +660,15 @@ function updateAI(r, dt) {
   } else {
     // rubber-banding keeps the pack honest but beatable
     const gap = player().totalS - r.totalS;
-    const rubber = clamp(1 + gap / 6000, 0.94, 1.10);
-    let target = MAX_SPEED * 0.97 * r.skill * rubber;
-    if (r.boostT > 0) target = BOOST_SPEED * 0.94;
-    // ease off for sharp curvature ahead
+    const rubber = clamp(1 + gap / 3500, 0.94, 1.12);
+    let target = MAX_SPEED * 1.00 * r.skill * rubber;
+    if (r.boostT > 0) target = BOOST_SPEED * 0.98;
+    // ease off for sharp curvature ahead, but keep the pack in the race
     const ahead = trackPoint(r.totalS + 260, 0);
     const here = trackPoint(r.totalS, 0);
     let bend = Math.abs(((ahead.angle - here.angle + Math.PI * 3) % TAU) - Math.PI);
-    target *= clamp(1.06 - bend * 0.55, 0.58, 1);
-    r.speed = lerp(r.speed, target, 1 - Math.exp(-1.5 * dt));
+    target *= clamp(1.08 - bend * 0.40, 0.68, 1.02);
+    r.speed = lerp(r.speed, target, 1 - Math.exp(-1.9 * dt));
     // wander between racing lines, avoid slicks crudely
     if (rng() < dt * 0.25) r.latTarget = rand(-62, 62);
     for (const sk of G.slicks) {
@@ -565,6 +685,7 @@ function updateAI(r, dt) {
     if (r.item && r.itemT <= 0) { useItem(r); r.itemT = rand(5, 11); }
   }
   if (r.shieldT > 0) r.shieldT -= dt;
+  if (r.invulnT > 0) r.invulnT -= dt;
   r.totalS += r.speed * dt;
   r.s = ((r.totalS % TRACK_LEN) + TRACK_LEN) % TRACK_LEN;
   const p = trackPoint(r.totalS, r.lateral);
@@ -579,6 +700,7 @@ function updateAI(r, dt) {
 
 /* ---------------- collisions, crates, projectiles ------------------ */
 function updateWorld(dt) {
+  for (const r of G.racers) if (r.collisionT > 0) r.collisionT -= dt;
   // kart-vs-kart: gentle separation, speed exchange for the player
   for (let i = 0; i < G.racers.length; i++) {
     for (let j = i + 1; j < G.racers.length; j++) {
@@ -594,8 +716,13 @@ function updateWorld(dt) {
         if (pl) {
           const sgn = pl === a ? -1 : 1;
           pl.x += nx * push * sgn; pl.y += ny * push * sgn;
-          pl.vx += nx * 60 * sgn; pl.vy += ny * 60 * sgn;
-          if (Math.abs(pl.speed) > 260) { G.cam.shake = Math.max(G.cam.shake, 3); AudioSys.noise(0.12, 0.12, 300); }
+          // Impulse is rate-limited: repeated contact on the grid must not
+          // launch an idle kart, it should only nudge it aside.
+          if (pl.collisionT <= 0) {
+            pl.vx += nx * 42 * sgn; pl.vy += ny * 42 * sgn;
+            pl.collisionT = 0.4;
+            if (Math.abs(pl.speed) > 260) { G.cam.shake = Math.max(G.cam.shake, 3); AudioSys.noise(0.12, 0.1, 300); }
+          }
         }
       }
     }
@@ -634,7 +761,7 @@ function updateWorld(dt) {
     rk.life -= dt;
     let target = null, bestD = 700;
     for (const r of G.racers) {
-      if (r === rk.owner || r.spinT > 0) continue;
+      if (r === rk.owner || r.spinT > 0 || r.invulnT > 0) continue;
       const d = Math.hypot(r.x - rk.x, r.y - rk.y);
       if (d < bestD) { bestD = d; target = r; }
     }
@@ -672,13 +799,14 @@ function finishRace() {
    steers the player kart along the centreline like a rival would. */
 function autopilotInput() {
   const r = player();
-  const target = trackPoint(r.totalS + 240, Math.sin(G.time * 0.35) * 34);
+  const target = trackPoint(r.totalS + 260, Math.sin(G.time * 0.35) * 18);
   let diff = Math.atan2(target.y - r.y, target.x - r.x) - r.angle;
   while (diff > Math.PI) diff -= TAU;
   while (diff < -Math.PI) diff += TAU;
   return {
-    up: true, down: Math.abs(diff) > 1.15,
+    up: Math.abs(diff) < 0.95, down: Math.abs(diff) > 0.78,
     left: diff < -0.06, right: diff > 0.06,
+    steer: clamp(diff * 1.8, -1, 1),
     drift: Math.abs(diff) > 0.62 && r.speed > 300
   };
 }
@@ -1042,10 +1170,10 @@ function drawKart(r, scale) {
     ctx.restore();
   }
   if (!r.isPlayer && !r.noPlate && G.state !== "menu") {
-    ctx.save(); ctx.translate(r.x, r.y - 52);
-    ctx.font = "800 14px 'Trebuchet MS', sans-serif";
-    const w = ctx.measureText(r.def.name).width + 16;
-    ctx.fillStyle = "rgba(18,16,38,0.62)"; rr(-w / 2, -12, w, 23, 11); ctx.fill();
+    ctx.save(); ctx.translate(r.x, r.y - 50);
+    ctx.font = "800 12.5px 'Trebuchet MS', sans-serif";
+    const w = ctx.measureText(r.def.name).width + 13;
+    ctx.fillStyle = "rgba(18,16,38,0.62)"; rr(-w / 2, -10.5, w, 21, 10); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(r.def.name, 0, 0);
     ctx.restore();
@@ -1115,7 +1243,7 @@ function drawHUD() {
        W / 2, 72, 14, "rgba(255,255,255,0.7)", "center", 700);
   // item slot (top-right)
   panel(W - 240, 20, 218, 104);
-  text("ITEM  [E]", W - 216, 42, 15, "rgba(255,255,255,0.7)", "left", 800);
+  text("ITEM  [E / right-click]", W - 216, 42, 15, "rgba(255,255,255,0.7)", "left", 800);
   if (pl.item) {
     drawItemIcon(pl.item, W - 196, 84, 1.15);
     text(ITEM_LABEL[pl.item], W - 156, 84, 26, "#ffd166", "left", 900);
@@ -1126,7 +1254,7 @@ function drawHUD() {
     text("—  grab a ? crate", W - 216, 84, 19, "rgba(255,255,255,0.55)", "left", 700);
   }
   // speedometer (bottom-right)
-  const kmh = Math.round(pl.speed * 0.36);
+  const kmh = Math.round(pl.speed * 0.22); // kart scale: boost peaks near 151 km/h
   panel(W - 240, H - 126, 218, 104);
   text(String(kmh), W - 216, H - 82, 52, pl.boostT > 0 ? "#ffb84d" : "#ffffff", "left", 900);
   text("km/h", W - 216 + ctx.measureText(String(kmh)).width + 10, H - 66, 19, "rgba(255,255,255,0.65)");
@@ -1140,20 +1268,33 @@ function drawHUD() {
   drawMinimap();
   drawStandings();
   // controls strip
-  panel(W / 2 - 430, H - 44, 860, 32, 0.55);
-  text("WASD / Arrows drive   ·   SHIFT drift   ·   E item   ·   P pause   ·   R restart   ·   M mute",
-       W / 2, H - 28, 16.5, "rgba(255,255,255,0.88)", "center", 700);
+  panel(W / 2 - 470, H - 44, 940, 32, 0.55);
+  text("WASD drive · mouse hold + move steer · SHIFT/middle drift · E/right-click item · T reset · P pause",
+       W / 2, H - 28, 15.5, "rgba(255,255,255,0.88)", "center", 700);
+  if (mouse.left && G.state === "racing") {
+    // mouse steering target ring at the pointer
+    ctx.strokeStyle = "rgba(255,209,102,0.9)"; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 13, 0, TAU); ctx.stroke();
+    ctx.fillStyle = "#ffd166";
+    ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 3, 0, TAU); ctx.fill();
+  }
   if (G.messageT > 0) {
     const a = clamp(G.messageT, 0, 1);
     ctx.save(); ctx.globalAlpha = a;
-    ctx.font = "900 40px 'Trebuchet MS', sans-serif";
-    const w = ctx.measureText(G.message).width + 56;
-    panel(W / 2 - w / 2, 118, w, 62, 0.78);
-    text(G.message, W / 2, 150, 40, "#ffd166", "center", 900);
+    ctx.font = "900 34px 'Trebuchet MS', sans-serif";
+    const w = ctx.measureText(G.message).width + 48;
+    panel(W / 2 - w / 2, 100, w, 54, 0.78);
+    text(G.message, W / 2, 128, 34, "#ffd166", "center", 900);
     ctx.restore();
   }
-  if (pl.offTrack && G.state === "racing" && pl.speed > 120) {
-    text("OFF TRACK!", W / 2, 208, 24, "#ff8fa3", "center", 900);
+  if (pl.wrongWay && G.state === "racing") {
+    panel(W / 2 - 190, 166, 380, 48, 0.82);
+    text("⚠ WRONG WAY — press T to reset", W / 2, 190, 23, "#ff8fa3", "center", 900);
+  } else if (pl.stuckT > 2.5 && G.state === "racing") {
+    panel(W / 2 - 190, 166, 380, 48, 0.82);
+    text("STUCK? Press T to reset", W / 2, 190, 23, "#ffd166", "center", 900);
+  } else if (pl.offTrack && G.state === "racing" && pl.speed > 120) {
+    text("OFF TRACK!", W / 2, 190, 24, "#ff8fa3", "center", 900);
   }
 }
 function drawItemIcon(item, x, y, s) {
@@ -1189,12 +1330,7 @@ function drawItemIcon(item, x, y, s) {
 function drawMinimap() {
   const mx = 22, my = H - 238, mw = 218, mh = 196;
   panel(mx, my, mw, mh, 0.66);
-  // world bounds of the circuit
-  let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
-  for (const t of track) {
-    minX = Math.min(minX, t.x); maxX = Math.max(maxX, t.x);
-    minY = Math.min(minY, t.y); maxY = Math.max(maxY, t.y);
-  }
+  const { minX, maxX, minY, maxY } = TRACK_BOUNDS;
   const sc = Math.min((mw - 30) / (maxX - minX), (mh - 30) / (maxY - minY));
   const ox = mx + mw / 2 - (minX + maxX) / 2 * sc;
   const oy = my + mh / 2 - (minY + maxY) / 2 * sc;
@@ -1230,6 +1366,10 @@ function drawStandings() {
     ctx.beginPath(); ctx.arc(72, y, 7, 0, TAU); ctx.fill();
     text(r.def.name, 88, y, 17, r.isPlayer ? "#ffd166" : "#ffffff", "left", 800);
     if (r.finished) text("FIN", 222, y, 13, "#8be9fd", "right", 800);
+    else if (i > 0) {
+      const gapSec = (sorted[0].totalS - r.totalS) / MAX_SPEED;
+      text("+" + gapSec.toFixed(1), 222, y, 13, "rgba(255,255,255,0.62)", "right", 700);
+    }
   });
 }
 
@@ -1263,11 +1403,13 @@ function drawMenu() {
   text("▶  START RACE", 0, 2, 36, "#ffffff", "center", 900);
   ctx.restore();
   text("Press ENTER or click to race", W / 2, 462, 18, "rgba(255,255,255,0.85)", "center", 700);
-  panel(W / 2 - 470, H - 132, 940, 104, 0.68);
+  panel(W / 2 - 500, H - 142, 1000, 116, 0.68);
   text("WASD / Arrows — drive        SHIFT / SPACE — drift (release for boost)        E — use item",
-       W / 2, H - 98, 20, "#ffffff", "center", 800);
-  text("P pause   ·   R restart   ·   M mute        Grab ? crates for BOOST, SHIELD, SLICK and ROCKET",
-       W / 2, H - 60, 19, "rgba(255,255,255,0.82)", "center", 700);
+       W / 2, H - 112, 19, "#ffffff", "center", 800);
+  text("Mouse — hold LEFT to drive, move to steer, RIGHT-click item, MIDDLE-click drift",
+       W / 2, H - 78, 19, "#ffd166", "center", 800);
+  text("P pause   ·   R restart   ·   T reset to track   ·   M mute        Grab ? crates for items",
+       W / 2, H - 46, 18, "rgba(255,255,255,0.82)", "center", 700);
 }
 
 function drawCountdown() {
@@ -1275,10 +1417,10 @@ function drawCountdown() {
   const label = G.countdown <= 0.6 ? "GO!" : String(clamp(step, 1, 3));
   const frac = 1 - ((G.countdown - 0.6) % 1);
   ctx.save();
-  ctx.translate(W / 2, H / 2 - 40);
-  const sc = label === "GO!" ? 1.25 : 0.8 + frac * 0.45;
+  ctx.translate(W / 2, H / 2 - 168);
+  const sc = label === "GO!" ? 1.05 : 0.72 + frac * 0.34;
   ctx.scale(sc, sc);
-  ctx.font = "900 150px 'Trebuchet MS', sans-serif";
+  ctx.font = "900 132px 'Trebuchet MS', sans-serif";
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
   ctx.fillStyle = "rgba(0,0,0,0.5)"; ctx.fillText(label, 6, 8);
   ctx.fillStyle = label === "GO!" ? "#7be495" : "#ffd166";
@@ -1340,7 +1482,9 @@ function drawFinished() {
 }
 
 function render() {
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  fitCanvas();
+  cv.style.cursor = G.state === "racing" ? "crosshair" : "pointer";
+  ctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
   ctx.fillStyle = "#1b1035"; ctx.fillRect(0, 0, W, H);
   const cam = G.cam;
   const shakeX = cam.shake > 0 ? rand(-cam.shake, cam.shake) : 0;
@@ -1361,7 +1505,7 @@ function render() {
     ctx.restore();
   }
   // warm sunset grade + vignette (screen space)
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
   const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.42, W / 2, H / 2, H * 0.95);
   vg.addColorStop(0, "rgba(255,150,80,0.05)");
   vg.addColorStop(1, "rgba(24,8,48,0.38)");
@@ -1375,7 +1519,7 @@ function render() {
     if (G.state === "paused") {
       ctx.fillStyle = "rgba(18,10,40,0.55)"; ctx.fillRect(0, 0, W, H);
       text("PAUSED", W / 2, H / 2 - 30, 64, "#ffd166", "center", 900);
-      text("Press P or ENTER to resume  ·  R to restart", W / 2, H / 2 + 28, 22, "#ffffff", "center", 700);
+      text("Press P / ENTER or click to resume  ·  R to restart", W / 2, H / 2 + 28, 22, "#ffffff", "center", 700);
     }
   }
 }
@@ -1417,6 +1561,7 @@ function step(dt) {
     G.raceTime += dt;
     const inp = G.demo ? autopilotInput() : input();
     updatePlayer(dt, inp);
+    if (player().stuckT > 5 || player().wrongWayT > 4) resetPlayerToTrack();
     for (const r of G.racers) if (!r.isPlayer) updateAI(r, dt);
     updateWorld(dt);
     updatePlaces();
@@ -1453,16 +1598,26 @@ function stageShot(kind) {
     for (let i = 0; i < steps; i++) step(1 / 60);
   };
   if (kind === "menu") {
-    resetRace(true); G.state = "menu"; sim(9);
+    resetRace(true); G.state = "menu"; sim(3.2);
+    const pl = player();
+    G.cam.x = pl.x; G.cam.y = pl.y; G.cam.zoom = 0.68;
   } else if (kind === "grid") {
     resetRace(true); G.state = "countdown"; G.countdown = 2.45; G.countStep = 2;
     sim(0.4); G.countdown = 2.45;
   } else if (kind === "race") {
-    resetRace(true); G.state = "racing"; sim(21);
+    resetRace(true); G.state = "racing";
+    // Advance the real simulation to a representative pack moment: rivals
+    // and item crates still in frame, player fighting near the front.
+    for (let i = 0; i < 60 * 30; i++) {
+      step(1 / 60);
+      const pl = player();
+      const nearestRival = Math.min(...G.racers.slice(1).map((r) => Math.hypot(r.x - pl.x, r.y - pl.y)));
+      const crateNear = G.crates.some((c) => c.active && Math.hypot(c.x - pl.x, c.y - pl.y) < 520);
+      if (G.raceTime > 6.8 && pl.place <= 3 && nearestRival < 430 && crateNear) break;
+    }
     const pl = player();
-    pl.item = "rocket"; pl.boostT = 1.2; pl.driftCharge = 0.82;
-    showMessage("ROCKET READY — press E!", 2.4);
-    sim(0.25);
+    pl.item = "rocket"; pl.boostT = Math.max(pl.boostT, 0.9); pl.driftCharge = 0.82;
+    showMessage("ROCKET READY — E / right-click!", 2.4);
   } else if (kind === "drift") {
     resetRace(true); G.state = "racing"; sim(31);
     const pl = player();
@@ -1470,11 +1625,16 @@ function stageShot(kind) {
     showMessage("MAX DRIFT BOOST!", 2.2);
     sim(0.2);
   } else if (kind === "finish") {
-    resetRace(true); G.state = "racing"; sim(52);
-    const pl = player();
-    pl.totalS = Math.max(...G.racers.map((r) => r.totalS)) + 30;
-    G.raceTime = 96.42; G.bestLap = 30.87;
-    finishRace(); sim(0.6);
+    resetRace(true); G.state = "racing";
+    // Run the genuine full-race simulation; only the final classification
+    // is staged if the autopilot does not quite take the win.
+    for (let i = 0; i < 60 * 240 && G.state !== "finished"; i++) step(1 / 60);
+    if (G.state !== "finished") {
+      const pl = player();
+      pl.totalS = Math.max(...G.racers.map((r) => r.totalS)) + 30;
+      finishRace();
+    }
+    sim(0.6);
   }
   render();
 }
@@ -1488,14 +1648,24 @@ let last = performance.now();
 function frame(now) {
   let dt = (now - last) / 1000;
   last = now;
-  dt = clamp(dt, 0, 1 / 20);
-  if (!shotMatch) { step(dt); render(); }
+  dt = clamp(dt, 0, 0.1);
+  if (!shotMatch) {
+    // Fixed-size physics substeps keep collisions/drift stable when the
+    // display hitches, without changing normal 60 Hz behaviour.
+    const steps = Math.max(1, Math.ceil(dt / (1 / 60)));
+    for (let i = 0; i < steps; i++) step(dt / steps);
+    render();
+  }
   // machine-readable state for automated playtests (not shown to players)
   const pl = player();
   document.getElementById("state").textContent = JSON.stringify({
     state: G.state, raceTime: +G.raceTime.toFixed(2),
     playerPlace: pl.place, playerLap: lapOf(pl),
     playerSpeed: Math.round(pl.speed), playerItem: pl.item,
+    playerTotalS: Math.round(pl.totalS), wrongWay: pl.wrongWay,
+    mouseLeft: mouse.left, mouseX: Math.round(mouse.x),
+    audio: AudioSys.ctx ? AudioSys.ctx.state : "not-started",
+    muted: AudioSys.muted,
     racers: G.racers.length, trackLen: Math.round(TRACK_LEN)
   });
   requestAnimationFrame(frame);
