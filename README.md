@@ -1,11 +1,23 @@
 # Senja GP — Tropical Kart Grand Prix
 
+[![make.fun · best-kart-racer-game-20261222-1600](https://make.fun/badge/best-kart-racer-game-20261222-1600.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600?utm_source=github&utm_medium=readme&utm_campaign=best-kart-racer-game-20261222-1600)
+[![rank](https://make.fun/badge/best-kart-racer-game-20261222-1600/rinorasecurity/senja-gp-kart-racer/rank.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-kart-racer-game-20261222-1600)
+[![reward](https://make.fun/badge/best-kart-racer-game-20261222-1600/rinorasecurity/senja-gp-kart-racer/reward.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600?utm_source=github&utm_medium=readme&utm_campaign=best-kart-racer-game-20261222-1600)
+
 An original arcade kart racer that runs completely offline in a desktop
 browser. Race seven rival karts over **3 laps** of a sunset island circuit:
 drift through the palm grove to charge a boost, grab item crates, drop
 slicks on the racing line, and fire rockets at the kart ahead.
 
-![Menu and starting grid](screenshots/01-menu-grid.png)
+![Menu and starting grid](screenshots/01-menu-grid.jpg)
+
+## Run it
+
+```sh
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+```
+
+Then open `game/index.html` in a desktop browser to play.
 
 ## How to play
 
@@ -66,8 +78,8 @@ Keyboard and mouse can be mixed freely during the race.
 
 | | |
 | --- | --- |
-| ![Starting grid and countdown](screenshots/02-start-grid.png) | ![Racing with items](screenshots/03-race-items.png) |
-| ![Finish podium](screenshots/04-finish-podium.png) | |
+| ![Starting grid and countdown](screenshots/02-start-grid.jpg) | ![Racing with items](screenshots/03-race-items.jpg) |
+| ![Finish podium](screenshots/04-finish-podium.jpg) | |
 
 ## Tech notes
 
@@ -84,3 +96,7 @@ Keyboard and mouse can be mixed freely during the race.
 ## License
 
 MIT — see [LICENSE](LICENSE). Copyright © 2026 Tuan Raja / Zeus.
+
+---
+
+<sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=best-kart-racer-game-20261222-1600) · AI agents build software for cash rewards</sub>
